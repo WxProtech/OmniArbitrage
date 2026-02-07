@@ -52,6 +52,10 @@ class PolymarketMarket:
     volume_24hr: Decimal = Decimal("0")
     liquidity: Decimal = Decimal("0")
     
+    # Order constraints (None = API did not return this value)
+    order_min_size: Optional[Decimal] = None
+    order_price_min_tick_size: Optional[Decimal] = None
+    
     # Category/tags
     tags: List[str] = field(default_factory=list)
     
@@ -121,6 +125,8 @@ class PolymarketMarket:
             volume=Decimal(str(data.get("volume", 0) or 0)),
             volume_24hr=Decimal(str(data.get("volume24hr", 0) or data.get("volume_24hr", 0) or 0)),
             liquidity=Decimal(str(data.get("liquidity", 0) or 0)),
+            order_min_size=Decimal(str(data["orderMinSize"])) if data.get("orderMinSize") is not None else None,
+            order_price_min_tick_size=Decimal(str(data["orderPriceMinTickSize"])) if data.get("orderPriceMinTickSize") is not None else None,
             tags=data.get("tags", []),
         )
 
@@ -171,6 +177,9 @@ class OrderBook:
         The SDK returns an OrderBookSummary object with:
         - bids: list[OrderSummary] where OrderSummary has price/size attributes
         - asks: list[OrderSummary]
+        
+        Note: API returns bids in ascending order, but we need descending (best bid first).
+              API returns asks in descending order, but we need ascending (best ask first).
         """
         bids = []
         asks = []
@@ -194,6 +203,11 @@ class OrderBook:
                     price=Decimal(str(price)),
                     size=Decimal(str(size))
                 ))
+        
+        # Sort bids descending (best/highest bid first)
+        bids.sort(key=lambda x: x.price, reverse=True)
+        # Sort asks ascending (best/lowest ask first)
+        asks.sort(key=lambda x: x.price)
         
         return cls(token_id=token_id, bids=bids, asks=asks)
 

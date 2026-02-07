@@ -51,6 +51,8 @@ class UnifiedMarket:
     question: str
     description: str
     outcomes: List[Outcome]
+    order_min_size: Optional[int] = None  # None = API did not return
+    order_price_min_tick_size: Optional[Decimal] = None
     end_time: Optional[datetime] = None
     volume_24h: Decimal = Decimal("0")
     total_volume: Decimal = Decimal("0")

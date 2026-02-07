@@ -419,6 +419,205 @@ async def run_quick_test(config_path: Optional[str] = None):
         await connector.close()
 
 
+async def test_order_operations(config_path: Optional[str] = None, market_slug: Optional[str] = None):
+    """
+    Interactive test for order operations: place, query, cancel.
+    
+    This is a SAFE test that places a low-ball limit order that won't fill,
+    then immediately cancels it.
+    
+    Usage:
+        # Auto-select a market:
+        python tests/integration/test_polymarket.py --mode orders
+        
+        # Specify market by slug (recommended):
+        python tests/integration/test_polymarket.py --mode orders --slug another-us-government-shutdown-by-february-14
+    """
+    print("=" * 60)
+    print("Polymarket Order Operations Test")
+    print("=" * 60)
+    
+    from omni_arb.models import Order, OrderSide, OrderStatus
+    
+    # Load config
+    pm_config = get_polymarket_config(config_path)
+    if not pm_config.private_key:
+        print("❌ No private_key in config - cannot test orders!")
+        return
+    
+    connector = PolymarketConnector(pm_config)
+    
+    try:
+        # Initialize
+        print("\n1. Initializing connector...")
+        await connector.initialize()
+        print(f"   ✅ Authenticated as: {connector._wallet_address}")
+        
+        # Check balance
+        print("\n2. Checking balance...")
+        balance = await connector.get_balance()
+        usdc_balance = balance.get('USDC', Decimal('0'))
+        print(f"   ✅ USDC: {usdc_balance}")
+        
+        if usdc_balance < Decimal('1'):
+            print("   ⚠️ Balance too low for order test (need at least $1)")
+            return
+        
+        # Get token - by slug or auto-select
+        selected_token_id = None
+        selected_market_id = None
+        selected_outcome_name = None
+        
+        if market_slug:
+            # Get specific market by slug
+            print(f"\n3. Fetching market by slug: {market_slug}")
+            market = await connector.get_market(market_slug)
+            
+            if not market:
+                print(f"   ❌ Market not found for slug: {market_slug}")
+                return
+            
+            print(f"   ✅ Found: {market.question}")
+            print(f"   Order min size: {market.order_min_size}")
+            print(f"   Outcomes:")
+            for i, outcome in enumerate(market.outcomes, 1):
+                print(f"      [{i}] {outcome.name}: price={outcome.price}")
+                if outcome.id:
+                    print(f"          token_id: {outcome.id[:40]}...")
+            
+            # Select first outcome with valid token_id
+            order_min_size = market.order_min_size
+            for outcome in market.outcomes:
+                if outcome.id:
+                    selected_token_id = outcome.id
+                    selected_market_id = market.market_id
+                    selected_outcome_name = outcome.name
+                    break
+            
+            if not selected_token_id:
+                print("   ❌ No valid token_id found in outcomes")
+                return
+            
+            print(f"\n   📌 Using: {selected_outcome_name}")
+        else:
+            order_min_size = 5  # Default Polymarket min order size
+            # Auto-select first available market
+            print("\n3. Finding a market (use --slug to specify one)...")
+            markets = await connector.get_markets(limit=10)
+            
+            for m in markets:
+                if m.outcomes and len(m.outcomes) >= 2:
+                    for outcome in m.outcomes:
+                        if outcome.id:
+                            orderbook = await connector.get_order_book(outcome.id)
+                            if orderbook and orderbook.bids:
+                                selected_token_id = outcome.id
+                                selected_market_id = m.market_id
+                                selected_outcome_name = outcome.name
+                                print(f"   ✅ Selected: {m.question[:50]}...")
+                                print(f"      Token: {outcome.name}")
+                                print(f"      Current price: {outcome.price}")
+                                break
+                    if selected_token_id:
+                        break
+        
+        if not selected_token_id:
+            print("   ❌ No suitable token found")
+            return
+        
+        # Get orderbook for reference
+        print("\n4. Checking orderbook...")
+        orderbook = await connector.get_order_book(selected_token_id)
+        best_bid = orderbook.best_bid if orderbook else None
+        best_ask = orderbook.best_ask if orderbook else None
+        print(f"   ✅ Best Bid: {best_bid}, Best Ask: {best_ask}")
+        print(f"      Token ID: {selected_token_id[:40]}...")
+        
+        # Place a low-ball limit order (won't fill)
+        # Use a price that's much lower than best bid to ensure it won't fill
+        safe_price = Decimal('0.01')  # Very low price
+        
+        # Use market's min order size, with explicit handling if not returned by API
+        if order_min_size is None:
+            print("   ⚠️ Warning: API did not return order_min_size, using default 5")
+            order_min_size = 5
+        order_size = Decimal(str(order_min_size))
+        
+        print(f"\n5. Placing LOW-BALL order (won't fill)...")
+        print(f"   Side: BUY")
+        print(f"   Price: {safe_price} (market: {best_bid})")
+        print(f"   Size: {order_size} (min order size)")
+        
+        order = Order(
+            id="test_order_" + str(int(asyncio.get_event_loop().time())),
+            platform=Platform.POLYMARKET,
+            market_id=selected_market_id,
+            outcome=selected_token_id,
+            side=OrderSide.BUY,
+            price=safe_price,
+            size=order_size,
+            status=OrderStatus.PENDING,
+        )
+        
+        result = await connector.place_order(order)
+        
+        if result.status == OrderStatus.FAILED:
+            print(f"   ❌ Order failed: {result.error_message}")
+            return
+        
+        print(f"   ✅ Order placed!")
+        print(f"      Order ID: {result.tx_hash}")
+        print(f"      Status: {result.status}")
+        
+        # Query order status
+        print(f"\n6. Querying order status...")
+        await asyncio.sleep(1)  # Wait a bit for order to be processed
+        order_status = await connector.get_order_status(result.tx_hash)
+        if order_status:
+            print(f"   ✅ Order found:")
+            print(f"      Status: {order_status.status}")
+            print(f"      Price: {order_status.price}")
+            print(f"      Size: {order_status.size}")
+        else:
+            print(f"   ⚠️ Could not fetch order status (might be in different endpoint)")
+        
+        # List open orders
+        print(f"\n7. Listing open orders...")
+        open_orders = await connector.get_open_orders()
+        print(f"   ✅ Total open orders: {len(open_orders)}")
+        for o in open_orders[:5]:
+            print(f"      - {o.tx_hash[:20]}... | {o.side} @ {o.price}")
+        
+        # Cancel order
+        print(f"\n8. Cancelling order...")
+        cancelled = await connector.cancel_order(result.tx_hash)
+        if cancelled:
+            print(f"   ✅ Order cancelled successfully!")
+        else:
+            print(f"   ❌ Failed to cancel order")
+        
+        # Verify cancellation
+        print(f"\n9. Verifying cancellation...")
+        await asyncio.sleep(1)
+        open_orders_after = await connector.get_open_orders()
+        order_still_exists = any(o.tx_hash == result.tx_hash for o in open_orders_after)
+        if not order_still_exists:
+            print(f"   ✅ Order confirmed cancelled")
+        else:
+            print(f"   ⚠️ Order still appears in open orders")
+        
+        print("\n" + "=" * 60)
+        print("Order Operations Test Complete! ✅")
+        print("=" * 60)
+        
+    except Exception as e:
+        print(f"\n❌ Error: {e}")
+        import traceback
+        traceback.print_exc()
+    finally:
+        await connector.close()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Polymarket Connector Test")
     parser.add_argument(
@@ -427,6 +626,22 @@ if __name__ == "__main__":
         default=None,
         help="Path to config file (default: uses standard search paths)"
     )
+    parser.add_argument(
+        "--mode", "-m",
+        type=str,
+        default="quick",
+        choices=["quick", "orders"],
+        help="Test mode: 'quick' for read-only tests, 'orders' for order operations"
+    )
+    parser.add_argument(
+        "--slug", "-s",
+        type=str,
+        default=None,
+        help="Market slug from Polymarket URL (e.g. 'another-us-government-shutdown-by-february-14')"
+    )
     args = parser.parse_args()
     
-    asyncio.run(run_quick_test(args.config))
+    if args.mode == "orders":
+        asyncio.run(test_order_operations(args.config, args.slug))
+    else:
+        asyncio.run(run_quick_test(args.config))

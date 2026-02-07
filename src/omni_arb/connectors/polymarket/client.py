@@ -258,12 +258,21 @@ class PolymarketConnector(BaseConnector):
             return self._to_unified_market(self._markets_cache[market_id])
         
         try:
-            # Gamma API uses query params, not path params
-            # Try by condition_id first
-            data = await self._gamma_request(
-                "GET", "/markets", 
-                params={"condition_ids": market_id}
-            )
+            # Determine if it's a slug (contains hyphens, no 0x prefix) or condition_id
+            is_slug = '-' in market_id and not market_id.startswith('0x')
+            
+            if is_slug:
+                # Query by slug
+                data = await self._gamma_request(
+                    "GET", "/markets", 
+                    params={"slug": market_id}
+                )
+            else:
+                # Query by condition_id
+                data = await self._gamma_request(
+                    "GET", "/markets", 
+                    params={"condition_ids": market_id}
+                )
             
             # API returns a list
             markets = data if isinstance(data, list) else []
@@ -304,6 +313,8 @@ class PolymarketConnector(BaseConnector):
             question=pm_market.question,
             description=pm_market.description,
             outcomes=outcomes,
+            order_min_size=int(pm_market.order_min_size) if pm_market.order_min_size is not None else None,
+            order_price_min_tick_size=pm_market.order_price_min_tick_size,
             end_time=end_time,
             volume_24h=pm_market.volume_24hr,
             total_volume=pm_market.volume,
@@ -329,6 +340,13 @@ class PolymarketConnector(BaseConnector):
             
             # Use SDK method - no auth needed for orderbook
             data = self._clob_client.get_order_book(token_id)
+            
+            # Debug: print raw response
+            print(f"   [DEBUG] OrderBook raw data type: {type(data)}")
+            if hasattr(data, 'bids'):
+                print(f"   [DEBUG] bids count: {len(data.bids) if data.bids else 0}")
+                if data.bids:
+                    print(f"   [DEBUG] first bid: {data.bids[0]}")
             
             orderbook = OrderBook.from_api_response(token_id, data)
             self._orderbooks_cache[token_id] = orderbook
@@ -379,18 +397,25 @@ class PolymarketConnector(BaseConnector):
             return order
         
         try:
-            # Get market info for tick size and neg_risk
-            market_info = self._clob_client.get_market(order.outcome)
-            
             # Convert side
             side = "BUY" if order.side == OrderSide.BUY else "SELL"
             
             # Create order args
+            # Note: token_id is the outcome/asset we're trading
             order_args = OrderArgs(
                 token_id=order.outcome,  # outcome is token_id for Polymarket
                 price=float(order.price),
                 size=float(order.size),
                 side=side,
+            )
+            
+            # Debug: log order details
+            logger.debug(
+                "Creating order",
+                token_id=order.outcome[:40] + "...",
+                side=side,
+                price=float(order.price),
+                size=float(order.size),
             )
             
             # Create and post order via SDK
