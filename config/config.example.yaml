@@ -1,0 +1,58 @@
+# 通用配置
+general:
+  log_level: INFO
+  dry_run: true  # 模拟运行模式，不执行真实交易
+
+# 平台配置
+platforms:
+  polymarket:
+    enabled: true
+    api_url: "https://clob.polymarket.com"
+    chain_id: 137  # Polygon
+    private_key_value: "你的私钥..."
+    funder_address: "polymarket 上通过邮箱创建的代理钱包地址"
+    
+    # 🔐 私钥 (必需): 用于签名订单，交易必需
+    private_key_env: "POLYMARKET_PRIVATE_KEY"
+    
+    # 📋 API 凭据 (可选): 如果不提供，会从私钥自动派生
+    # 如果你有开发者凭据可以直接填写，省去派生步骤
+    api_key_env: "POLYMARKET_API_KEY"
+    api_secret_env: "POLYMARKET_API_SECRET"
+    api_passphrase_env: "POLYMARKET_API_PASSPHRASE"
+    
+  opinion:
+    enabled: false  # 暂未实现
+    api_url: "https://api.opinion.market"
+    private_key_env: "OPINION_PRIVATE_KEY"
+
+# 套利参数
+arbitrage:
+  min_spread_bps: 50            # 最小价差 (基点，50 = 0.5%)
+  min_profit_usd: 5.0           # 最小利润阈值 (USD)
+  max_position_usd: 1000.0      # 单次最大下单金额
+  slippage_tolerance: 0.01      # 滑点容忍度 (1%)
+  scan_interval_seconds: 5      # 扫描间隔
+
+# 风险控制
+risk:
+  max_total_exposure_usd: 10000.0   # 总敞口上限
+  max_per_market_usd: 2000.0        # 单市场敞口上限
+  max_per_platform_usd: 5000.0      # 单平台敞口上限
+  circuit_breaker_loss_usd: 500.0   # 熔断触发亏损阈值
+  circuit_breaker_cooldown: 3600    # 熔断冷却时间 (秒)
+
+# 数据库配置
+database:
+  url_env: "DATABASE_URL"
+  # 默认: postgresql://user:pass@localhost:5432/omni_arb
+  
+# Redis 配置
+redis:
+  url: "redis://localhost:6379/0"
+  
+# API 服务配置
+api:
+  host: "0.0.0.0"
+  port: 8080
+  enabled: true
