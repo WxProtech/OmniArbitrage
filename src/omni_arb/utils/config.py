@@ -117,11 +117,29 @@ class RedisConfig(BaseModel):
     url: str = "redis://localhost:6379/0"
 
 
+
 class ApiConfig(BaseModel):
     """API server configuration."""
     host: str = "0.0.0.0"
     port: int = 8080
     enabled: bool = True
+
+
+class NotificationConfig(BaseModel):
+    """Notification configuration."""
+    enabled: bool = True
+    feishu_webhook: Optional[str] = None
+
+
+
+class TradingConfig(BaseModel):
+    """Trading execution configuration."""
+    mode: str = "mock"             # "mock" = 模拟交易, "real" = 实盘交易
+    mock_slippage_bps: int = 10    # 模拟滑点 (基点, 10 = 0.1%)
+    mock_commission_bps: int = 5   # 模拟手续费 (基点, 5 = 0.05%)
+    db_path: str = "data/trading.db"  # SQLite 数据库路径
+    default_initial_balance: float = 1000.0  # 新账户默认初始资金 (USDC)
+
 
 
 class Config(BaseModel):
@@ -130,9 +148,11 @@ class Config(BaseModel):
     platforms: PlatformsConfig = Field(default_factory=PlatformsConfig)
     arbitrage: ArbitrageConfig = Field(default_factory=ArbitrageConfig)
     risk: RiskConfig = Field(default_factory=RiskConfig)
+    trading: TradingConfig = Field(default_factory=TradingConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     redis: RedisConfig = Field(default_factory=RedisConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
+    notifications: NotificationConfig = Field(default_factory=NotificationConfig)
 
 
 def get_config_search_paths() -> list[Path]:

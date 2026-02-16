@@ -78,6 +78,7 @@ config/*.secret.yaml
 # Database
 *.db
 *.sqlite3
+data/
 
 # Secrets
 *.pem

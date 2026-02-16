@@ -6,6 +6,7 @@ import structlog
 
 from omni_arb.connectors.base import BaseConnector
 from omni_arb.connectors.polymarket import PolymarketConnector
+from omni_arb.connectors.opinion import OpinionConnector
 from omni_arb.models import UnifiedMarket, MarketPair, Platform
 from omni_arb.utils.config import Config
 
@@ -43,11 +44,11 @@ class MarketDataAggregator:
             await connector.initialize()
             self._connectors[Platform.POLYMARKET] = connector
         
-        # TODO: Add Opinion and other platforms
-        # if self.config.platforms.opinion.enabled:
-        #     connector = OpinionConnector(self.config.platforms.opinion)
-        #     await connector.initialize()
-        #     self._connectors[Platform.OPINION] = connector
+        # Initialize Opinion
+        if self.config.platforms.opinion.enabled:
+            connector = OpinionConnector(self.config.platforms.opinion)
+            await connector.initialize()
+            self._connectors[Platform.OPINION] = connector
         
         logger.info(
             "Initialized connectors",

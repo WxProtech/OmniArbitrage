@@ -22,8 +22,13 @@ platforms:
     api_passphrase_env: "POLYMARKET_API_PASSPHRASE"
     
   opinion:
-    enabled: false  # 暂未实现
-    api_url: "https://api.opinion.market"
+    enabled: false
+    api_url: "https://proxy.opinion.trade:8443/openapi"
+    # 🔑 Opinion API key (申请: https://docs.google.com/forms/d/1h7gp8UffZeXzYQ-lv4jcou9PoRNOqMAQhyW4IwZDnII)
+    api_key_value: "你的 Opinion API Key"
+    api_key_env: "OPINION_API_KEY"
+    # 🔐 钱包私钥 (交易需要, 用于 EIP712 签名)
+    private_key_value: "0x你的钱包私钥"
     private_key_env: "OPINION_PRIVATE_KEY"
 
 # 套利参数
@@ -42,6 +47,14 @@ risk:
   circuit_breaker_loss_usd: 500.0   # 熔断触发亏损阈值
   circuit_breaker_cooldown: 3600    # 熔断冷却时间 (秒)
 
+# 交易执行配置
+trading:
+  mode: "mock"              # "mock" = 模拟交易, "real" = 实盘交易
+  mock_slippage_bps: 10     # 模拟滑点 (基点, 10 = 0.1%)
+  mock_commission_bps: 5    # 模拟手续费 (基点, 5 = 0.05%)
+  db_path: "data/trading.db"  # SQLite 数据库路径
+  default_initial_balance: 1000  # 新账户默认初始资金 (USDC)
+
 # 数据库配置
 database:
   url_env: "DATABASE_URL"
@@ -56,3 +69,8 @@ api:
   host: "0.0.0.0"
   port: 8080
   enabled: true
+
+# 通知服务
+notifications:
+  enabled: true
+  feishu_webhook: xxx

@@ -354,7 +354,11 @@ class PolymarketConnector(BaseConnector):
             return orderbook
             
         except Exception as e:
-            logger.error("Failed to fetch order book", token_id=token_id, error=str(e))
+            error_str = str(e)
+            if "status_code=404" in error_str and "No orderbook" in error_str:
+                logger.debug("Orderbook not found (inactive market)", token_id=token_id)
+            else:
+                logger.error("Failed to fetch order book", token_id=token_id, error=error_str)
             return None
     
     async def get_price(self, token_id: str, side: str = "buy") -> Optional[Decimal]:

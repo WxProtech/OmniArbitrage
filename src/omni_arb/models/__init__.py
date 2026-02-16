@@ -11,6 +11,7 @@ from omni_arb.models.market import (
     Order,
     Position,
 )
+from omni_arb.models.event_mapping import EventMapping
 
 __all__ = [
     "Platform",
@@ -22,4 +23,6 @@ __all__ = [
     "ArbitrageOpportunity",
     "Order",
     "Position",
+    "EventMapping",
 ]
+
