@@ -11,10 +11,10 @@ import structlog
 from omni_arb.utils.config import load_config, Config
 from omni_arb.utils.logger import setup_logging
 from omni_arb.core.aggregator import MarketDataAggregator
-from omni_arb.core.detector import ArbitrageDetector
+from omni_arb.core.cross_exchange_analyzer import CrossExchangeAnalyzer
+from omni_arb.core.market_mapper import ManualMarketMapper
 from omni_arb.core.risk import RiskManager
-from omni_arb.core.order import OrderManager
-from omni_arb.execution.router import SmartOrderRouter
+from omni_arb.execution.trading import TradingExecutorFactory, TradingMode
 from omni_arb.execution.tracker import PositionTracker
 from omni_arb.models import Platform
 
@@ -30,15 +30,17 @@ class OmniArbitrage:
         self._running = False
         self._shutdown_event = asyncio.Event()
         
-        # Initialize components
+        # Data layer
         self.aggregator = MarketDataAggregator(config)
-        self.detector = ArbitrageDetector(config)
+        self.mapper = ManualMarketMapper()
+        
+        # Risk & tracking
         self.risk_manager = RiskManager(config)
-        self.order_manager = OrderManager(config)
         self.position_tracker = PositionTracker()
         
-        # Router initialized after connectors are ready
-        self.router: Optional[SmartOrderRouter] = None
+        # Detection & execution — initialized after connectors are ready
+        self.analyzer: Optional[CrossExchangeAnalyzer] = None
+        self.trading_executor = None
         
         # Statistics
         self._cycles_run = 0
@@ -58,13 +60,29 @@ class OmniArbitrage:
             # Initialize connectors
             await self.aggregator.initialize()
             
-            # Initialize smart router with connectors
-            connectors = {
-                Platform.POLYMARKET: self.aggregator.get_connector(Platform.POLYMARKET),
-            }
-            # Filter out None connectors
-            connectors = {k: v for k, v in connectors.items() if v is not None}
-            self.router = SmartOrderRouter(self.config, connectors)
+            # Load event mappings
+            mapping_count = self.mapper.load()
+            logger.info("Loaded event mappings", count=mapping_count)
+            
+            # Initialize cross-exchange analyzer
+            poly_connector = self.aggregator.get_connector(Platform.POLYMARKET)
+            op_connector = self.aggregator.get_connector(Platform.OPINION)
+            
+            if poly_connector and op_connector:
+                self.analyzer = CrossExchangeAnalyzer(poly_connector, op_connector)
+            else:
+                logger.warning(
+                    "Cannot initialize CrossExchangeAnalyzer — "
+                    "both Polymarket and Opinion connectors are required"
+                )
+            
+            # Initialize trading executor
+            trading_mode = TradingMode.MOCK if self.config.general.dry_run else TradingMode.REAL
+            if poly_connector:
+                self.trading_executor = TradingExecutorFactory.create(
+                    mode=trading_mode,
+                    connector=poly_connector,
+                )
             
             logger.info("All components initialized, starting main loop")
             
@@ -90,105 +108,71 @@ class OmniArbitrage:
     async def _run_cycle(self) -> None:
         """Run a single arbitrage detection cycle."""
         try:
-            # Fetch latest market data
-            markets = await self.aggregator.fetch_all_markets()
-            
-            if not markets:
-                logger.debug("No markets fetched")
+            if not self.analyzer:
+                logger.debug("No analyzer available, skipping cycle")
                 return
             
-            # Get market pairs for cross-platform detection
-            market_pairs = self.aggregator.get_market_pairs()
+            # Get active event mappings
+            mappings = self.mapper.get_all(active_only=True)
+            if not mappings:
+                logger.debug("No active event mappings configured")
+                return
             
-            # Detect arbitrage opportunities
-            opportunities = self.detector.detect_opportunities(markets)
+            # Analyze all mappings for cross-exchange spreads
+            snapshots = await self.analyzer.analyze_all(mappings)
             
-            # Also check cross-platform opportunities
-            if market_pairs:
-                cross_platform_opps = self.detector.detect_cross_platform_arb(market_pairs)
-                opportunities.extend(cross_platform_opps)
-            
-            if opportunities:
-                self._opportunities_found += len(opportunities)
-                logger.info(
-                    "Found arbitrage opportunities",
-                    count=len(opportunities),
-                    total_found=self._opportunities_found,
-                )
-                
-                for opp in opportunities:
-                    await self._process_opportunity(opp)
+            # Process snapshots that have opportunities
+            for snapshot in snapshots:
+                if snapshot.has_opportunity:
+                    self._opportunities_found += 1
+                    
+                    best = snapshot.best_outcome
+                    if best:
+                        logger.info(
+                            "Found cross-exchange opportunity",
+                            event=snapshot.mapping.event_name,
+                            outcome=best.outcome_name,
+                            direction=best.best_direction,
+                            spread_bps=float(best.best_spread_bps),
+                        )
                         
+                        await self._process_snapshot(snapshot)
+                    
         except Exception as e:
             logger.error("Error in arbitrage cycle", error=str(e))
     
-    async def _process_opportunity(self, opp) -> None:
-        """Process a single arbitrage opportunity."""
-        # Check risk limits
-        if not self.risk_manager.check_opportunity(opp):
-            logger.debug(
-                "Opportunity rejected by risk manager",
-                opp_id=opp.id,
-                spread_bps=float(opp.spread_bps),
-            )
-            return
-        
-        # Calculate optimal position size
-        size = self.risk_manager.calculate_position_size(opp)
-        if size <= 0:
-            logger.debug("Position size too small", opp_id=opp.id)
+    async def _process_snapshot(self, snapshot) -> None:
+        """Process a spread snapshot with a detected opportunity."""
+        best = snapshot.best_outcome
+        if not best:
             return
         
         if self.config.general.dry_run:
-            # Simulation mode
+            # Simulation mode — log the opportunity
             logger.info(
                 "🔍 [DRY RUN] Would execute arbitrage",
-                opportunity_id=opp.id,
-                type=opp.opportunity_type,
-                buy_platform=opp.buy_platform.value,
-                buy_price=float(opp.buy_price),
-                sell_platform=opp.sell_platform.value,
-                sell_price=float(opp.sell_price),
-                spread_bps=float(opp.spread_bps),
-                expected_profit=float(opp.expected_profit_usd),
-                position_size=float(size),
+                event=snapshot.mapping.event_name,
+                outcome=best.outcome_name,
+                direction=best.best_direction,
+                spread_bps=float(best.best_spread_bps),
+                poly_ask=float(best.poly_best_ask) if best.poly_best_ask else None,
+                poly_bid=float(best.poly_best_bid) if best.poly_best_bid else None,
+                op_ask=float(best.op_best_ask) if best.op_best_ask else None,
+                op_bid=float(best.op_best_bid) if best.op_best_bid else None,
             )
-            
-            # Simulate tracking
-            self.risk_manager.record_trade(opp, size, opp.expected_profit_usd)
             self._trades_executed += 1
-            
         else:
-            # Real execution
-            if self.router:
-                plan = self.router.create_execution_plan(opp, size)
-                
-                if plan.is_profitable:
-                    logger.info(
-                        "🚀 Executing arbitrage",
-                        opportunity_id=opp.id,
-                        expected_profit=float(plan.expected_net_profit),
-                    )
-                    
-                    result = await self.router.execute_plan(plan)
-                    
-                    if result.success:
-                        self.risk_manager.record_trade(opp, size, result.realized_pnl)
-                        self._trades_executed += 1
-                        logger.info(
-                            "✅ Trade executed successfully",
-                            realized_pnl=float(result.realized_pnl),
-                        )
-                    else:
-                        logger.warning(
-                            "❌ Trade execution failed",
-                            error=result.error,
-                        )
-                else:
-                    logger.debug(
-                        "Opportunity not profitable after fees",
-                        opp_id=opp.id,
-                    )
+            # Real execution via TradingExecutorFactory
+            if self.trading_executor:
+                logger.info(
+                    "🚀 Executing arbitrage",
+                    event=snapshot.mapping.event_name,
+                    direction=best.best_direction,
+                    spread_bps=float(best.best_spread_bps),
+                )
+                # TODO: Create Order from snapshot and execute via trading_executor
+                # result = await self.trading_executor.execute_trade(order)
+                logger.warning("Real execution not yet wired — use scripts for trading")
     
     def _log_stats(self) -> None:
         """Log periodic statistics."""
